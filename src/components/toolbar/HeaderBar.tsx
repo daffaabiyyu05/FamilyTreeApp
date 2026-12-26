@@ -5,6 +5,7 @@ import {
   Filter,
   Loader2,
   Redo2,
+  RotateCcw,
   Search,
   ShieldCheck,
   Undo2,
@@ -21,6 +22,7 @@ interface HeaderBarProps {
   onToggleFilterPanel: () => void;
   onOpenImport: () => void;
   onOpenExport: () => void;
+  onOpenReset: () => void;
 }
 
 export function HeaderBar({
@@ -28,6 +30,7 @@ export function HeaderBar({
   onToggleFilterPanel,
   onOpenImport,
   onOpenExport,
+  onOpenReset,
 }: HeaderBarProps) {
   const treeName = useFamilyStore((s) => s.treeName);
   const setTreeName = useFamilyStore((s) => s.setTreeName);
@@ -386,6 +389,18 @@ export function HeaderBar({
           {hasActiveFilter && (
             <span className="w-2 h-2 rounded-full bg-emerald-600" aria-hidden="true" />
           )}
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenReset}
+          disabled={memberCount === 0}
+          title="Reset to start page and clear previous browser cache"
+          aria-label="New Tree — reset to start page and clear local data"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:border-red-200 hover:bg-red-50 hover:text-red-700 focus-visible:outline-2 focus-visible:outline-emerald-600 transition-colors disabled:opacity-45 disabled:hover:border-slate-200 disabled:hover:bg-white disabled:hover:text-slate-700"
+        >
+          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>New Tree</span>
         </button>
 
         <button

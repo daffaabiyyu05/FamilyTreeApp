@@ -22,11 +22,11 @@ import {
   type SplitCheckResult,
 } from '../utils/graphAlgorithms';
 import {
+  clearAllLocalData,
   getMetaValue,
   loadPrimaryTree,
   replaceTreeAtomically,
   requestPersistentStorage,
-  savePrimaryTree,
   setMetaValue,
 } from '../db/database';
 import { createSampleFamilyTree } from '../utils/sampleData';
@@ -150,7 +150,7 @@ export interface FamilyStoreState extends GraphSnapshot {
   // Tree lifecycle & backups
   replaceEntireTree: (state: FamilyTreeState, newPhotos?: PhotoBlob[]) => Promise<void>;
   loadSampleTree: () => void;
-  clearTree: () => void;
+  resetToStartPage: () => Promise<void>;
   markExportCompleted: () => Promise<void>;
   dismissBackupReminder: () => Promise<void>;
   recordGraphEdit: () => void;
@@ -975,26 +975,36 @@ export const useFamilyStore = create<FamilyStoreState>()(
         get().showToast('Loaded sample Mercer–Lin family tree.', 'success');
       },
 
-      clearTree: () => {
-        const empty: FamilyTreeState = {
+      resetToStartPage: async () => {
+        await clearAllLocalData();
+        set((s) => ({
           schemaVersion: '1.0.0',
           treeName: 'My Family Tree',
           members: {},
           unions: {},
           edges: {},
-        };
-        set({
-          treeName: empty.treeName,
-          members: empty.members,
-          unions: empty.unions,
-          edges: empty.edges,
           selectedMemberId: null,
           selectedUnionId: null,
           editingMemberId: null,
+          focusRequest: null,
+          highlightedMemberId: null,
           collapsedMemberIds: [],
           lineageFilter: { mode: 'all', focalMemberId: null, depth: null },
-        });
-        void savePrimaryTree(empty);
+          pendingUnionChoice: null,
+          pendingDeletion: null,
+          saveStatus: 'saved',
+          lastSavedAt: null,
+          editsSinceExport: 0,
+          lastExportAt: null,
+          backupReminderDismissedAt: null,
+          backupReminderVisible: false,
+          photoVersion: s.photoVersion + 1,
+        }));
+        useFamilyStore.temporal.getState().clear();
+        get().showToast(
+          'Local data and browser cache cleared. Ready to start a new family tree.',
+          'success'
+        );
       },
 
       markExportCompleted: async () => {

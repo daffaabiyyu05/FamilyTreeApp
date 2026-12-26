@@ -1,5 +1,9 @@
 import { useEffect, useRef } from 'react';
-import { pruneUnusedPhotos, savePrimaryTree } from '../db/database';
+import {
+  deletePrimaryTree,
+  pruneUnusedPhotos,
+  savePrimaryTree,
+} from '../db/database';
 import { useFamilyStore } from '../store/useFamilyStore';
 
 const AUTO_SAVE_DEBOUNCE_MS = 500;
@@ -27,7 +31,14 @@ export function useAutoSave(): void {
       return;
     }
 
-    setSaveStatus('saving');
+    const isEmpty =
+      Object.keys(members).length === 0 &&
+      Object.keys(unions).length === 0 &&
+      Object.keys(edges).length === 0;
+
+    if (!isEmpty) {
+      setSaveStatus('saving');
+    }
 
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
@@ -35,13 +46,17 @@ export function useAutoSave(): void {
 
     timerRef.current = window.setTimeout(async () => {
       try {
-        await savePrimaryTree({
-          schemaVersion: '1.0.0',
-          treeName,
-          members,
-          unions,
-          edges,
-        });
+        if (isEmpty) {
+          await deletePrimaryTree();
+        } else {
+          await savePrimaryTree({
+            schemaVersion: '1.0.0',
+            treeName,
+            members,
+            unions,
+            edges,
+          });
+        }
 
         // Periodically prune unreferenced photo blobs from IndexedDB
         const referencedPhotos = new Set<string>();
@@ -57,7 +72,7 @@ export function useAutoSave(): void {
         }
         await pruneUnusedPhotos(referencedPhotos);
 
-        setSaveStatus('saved', new Date().toISOString());
+        setSaveStatus('saved', isEmpty ? undefined : new Date().toISOString());
       } catch {
         setSaveStatus('error');
       }

@@ -58,6 +58,40 @@ export async function savePrimaryTree(state: FamilyTreeState): Promise<void> {
   });
 }
 
+export async function deletePrimaryTree(): Promise<void> {
+  await db.trees.delete(DEFAULT_TREE_ID);
+}
+
+/**
+ * Atomically clears all local family tree data (IndexedDB tables) and removes
+ * previous browser Cache Storage / Web Storage entries for this origin.
+ */
+export async function clearAllLocalData(): Promise<void> {
+  await db.transaction('rw', db.trees, db.photos, db.meta, async () => {
+    await db.trees.clear();
+    await db.photos.clear();
+    await db.meta.clear();
+  });
+
+  if (typeof window !== 'undefined') {
+    try {
+      if ('caches' in window && window.caches) {
+        const cacheKeys = await window.caches.keys();
+        await Promise.all(cacheKeys.map((key) => window.caches.delete(key)));
+      }
+    } catch {
+      // Ignore Cache API restrictions in private/sandboxed contexts
+    }
+
+    try {
+      window.localStorage?.clear();
+      window.sessionStorage?.clear();
+    } catch {
+      // Ignore storage access restrictions
+    }
+  }
+}
+
 /**
  * Atomically replaces the active tree and its photos inside a single IndexedDB
  * read-write transaction so partial failures cannot corrupt local state.

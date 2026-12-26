@@ -11,6 +11,7 @@ import { UnionInspector } from './components/inspector/UnionInspector';
 import { AppDialogs } from './components/dialogs/AppDialogs';
 import { ImportDialog } from './components/dialogs/ImportDialog';
 import { ExportDialog } from './components/dialogs/ExportDialog';
+import { ResetTreeDialog } from './components/dialogs/ResetTreeDialog';
 
 export function App() {
   const hydrated = useFamilyStore((s) => s.hydrated);
@@ -27,6 +28,7 @@ export function App() {
   const [filterPanelOpen, setFilterPanelOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [resetOpen, setResetOpen] = useState(false);
 
   // Hydrate from IndexedDB & request navigator.storage.persist() on startup
   useEffect(() => {
@@ -69,6 +71,7 @@ export function App() {
         onToggleFilterPanel={() => setFilterPanelOpen((v) => !v)}
         onOpenImport={() => setImportOpen(true)}
         onOpenExport={() => setExportOpen(true)}
+        onOpenReset={() => setResetOpen(true)}
       />
 
       {/* Dismissible Backup Reminder Banner (Section 7, #6) */}
@@ -137,6 +140,11 @@ export function App() {
         onOpenExportFirst={() => setExportOpen(true)}
       />
       <ExportDialog open={exportOpen} onClose={() => setExportOpen(false)} />
+      <ResetTreeDialog
+        open={resetOpen}
+        onClose={() => setResetOpen(false)}
+        onResetComplete={() => setFilterPanelOpen(false)}
+      />
 
       {/* Non-intrusive Toast Notification */}
       {toast && (

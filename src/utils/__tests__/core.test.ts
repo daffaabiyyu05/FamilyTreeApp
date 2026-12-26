@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { FamilyTreeState, Member, ParentChildEdge, Union } from '../../types/family';
+import * as dbModule from '../../db/database';
+import { useFamilyStore } from '../../store/useFamilyStore';
 import {
   checkEdgeDeletionSplit,
   checkMemberDeletionSplit,
@@ -287,5 +289,36 @@ describe('ELKjs DAG Layout Engine (Section 4.3 & Section 7)', () => {
     // Disconnected island gets finite coordinates without overlap
     expect(Number.isFinite(layout.memberPositions['m-island'].x)).toBe(true);
     expect(Number.isFinite(layout.memberPositions['m-island'].y)).toBe(true);
+  });
+});
+
+describe('Reset to Start Page & Local Data Clearing', () => {
+  it('clears tree state, filters, and undo history while invoking clearAllLocalData', async () => {
+    const clearSpy = vi.spyOn(dbModule, 'clearAllLocalData').mockResolvedValue(undefined);
+
+    const store = useFamilyStore.getState();
+    store.loadSampleTree();
+    store.setLineageFilter({ mode: 'ancestors', focalMemberId: 'm-lucas', depth: 2 });
+    store.toggleCollapseMember('m-daniel');
+
+    expect(Object.keys(useFamilyStore.getState().members).length).toBeGreaterThan(0);
+
+    await useFamilyStore.getState().resetToStartPage();
+
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    const after = useFamilyStore.getState();
+    expect(after.treeName).toBe('My Family Tree');
+    expect(Object.keys(after.members)).toHaveLength(0);
+    expect(Object.keys(after.unions)).toHaveLength(0);
+    expect(Object.keys(after.edges)).toHaveLength(0);
+    expect(after.collapsedMemberIds).toHaveLength(0);
+    expect(after.lineageFilter).toEqual({ mode: 'all', focalMemberId: null, depth: null });
+
+    // Undo stack must be cleared so deleted tree cannot be resurrected
+    expect(useFamilyStore.temporal.getState().pastStates).toHaveLength(0);
+    useFamilyStore.temporal.getState().undo();
+    expect(Object.keys(useFamilyStore.getState().members)).toHaveLength(0);
+
+    clearSpy.mockRestore();
   });
 });
