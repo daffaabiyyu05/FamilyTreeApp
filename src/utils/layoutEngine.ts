@@ -1,5 +1,11 @@
 import ELK, { type ElkExtendedEdge, type ElkNode, type ElkPort } from 'elkjs/lib/elk.bundled.js';
-import type { Member, MemberPosition, ParentChildEdge, Union } from '../types/family';
+import type {
+  ChildOrderMode,
+  Member,
+  MemberPosition,
+  ParentChildEdge,
+  Union,
+} from '../types/family';
 import { LAYOUT_CONSTANTS } from './connectorGeometry';
 
 const elk = new ELK();
@@ -45,7 +51,8 @@ export async function computeFamilyLayout(
   edges: Record<string, ParentChildEdge>,
   visibleMemberIds: Set<string>,
   visibleUnionIds: Set<string>,
-  visibleEdgeIds: Set<string>
+  visibleEdgeIds: Set<string>,
+  childOrderMode: ChildOrderMode = 'auto'
 ): Promise<ComputedLayout> {
   const memberIds = Array.from(visibleMemberIds);
   const unionIds = Array.from(visibleUnionIds);
@@ -159,6 +166,19 @@ export async function computeFamilyLayout(
     list.push(id);
   }
 
+  // Precompute earliest child birthYear per union (used in oldest-first mode to
+  // align multi-marriage chains so earlier unions sit left of later unions)
+  const earliestChildYearByUnion = new Map<string, number>();
+  for (const e of edgeList) {
+    const childYear = members[e.childId]?.birthYear;
+    if (typeof childYear === 'number') {
+      const prev = earliestChildYearByUnion.get(e.unionId);
+      if (prev === undefined || childYear < prev) {
+        earliestChildYearByUnion.set(e.unionId, childYear);
+      }
+    }
+  }
+
   // Order members within each horizontal group so married partners are placed adjacent
   const supernodes = new Map<string, SupernodeGroup>();
   const memberToSupernode = new Map<string, SupernodeGroup>();
@@ -173,7 +193,12 @@ export async function computeFamilyLayout(
         groupSet.has(u.partnerIds[1])
     );
 
-    const ordered = orderPartnerChain(groupMembers, groupInternalUnions, members);
+    const ordered = orderPartnerChain(
+      groupMembers,
+      groupInternalUnions,
+      members,
+      childOrderMode === 'oldest-first' ? earliestChildYearByUnion : undefined
+    );
     const localMemberX: Record<string, number> = {};
     ordered.forEach((mid, idx) => {
       localMemberX[mid] = idx * (LAYOUT_CONSTANTS.MEMBER_WIDTH + LAYOUT_CONSTANTS.COUPLE_GAP);
@@ -208,8 +233,11 @@ export async function computeFamilyLayout(
   }
 
   // Step 2: Build ELK graph (supernodes + any unmerged cross-rank unions)
-  const elkChildren: ElkNode[] = [];
-  const elkEdges: ElkExtendedEdge[] = [];
+  // When childOrderMode === 'oldest-first', emit supernodes and parent-child edges
+  // in parent-grouped DFS chronological order (oldest -> youngest) and enable
+  // ELK's forceNodeModelOrder so sibling order is strictly preserved left-to-right.
+  const elkNodeById = new Map<string, ElkNode>();
+  const portXByUnionId = new Map<string, number>();
 
   for (const group of supernodes.values()) {
     const ports: ElkPort[] = [];
@@ -233,6 +261,7 @@ export async function computeFamilyLayout(
       const x1 = group.localMemberX[u.partnerIds[0]] ?? 0;
       const x2 = group.localMemberX[u.partnerIds[1]] ?? 0;
       const centerX = (x1 + x2 + LAYOUT_CONSTANTS.MEMBER_WIDTH) / 2;
+      portXByUnionId.set(uid, centerX);
       ports.push({
         id: `out:${uid}`,
         x: centerX,
@@ -251,9 +280,11 @@ export async function computeFamilyLayout(
       const visP = u.partnerIds.filter((p) => visibleMemberIds.has(p));
       if (visP.length === 1 && group.memberIds.includes(visP[0])) {
         const mx = group.localMemberX[visP[0]] ?? 0;
+        const centerX = mx + LAYOUT_CONSTANTS.MEMBER_WIDTH / 2;
+        portXByUnionId.set(uid, centerX);
         ports.push({
           id: `out:${uid}`,
-          x: mx + LAYOUT_CONSTANTS.MEMBER_WIDTH / 2,
+          x: centerX,
           y: group.height,
           width: 1,
           height: 1,
@@ -278,7 +309,7 @@ export async function computeFamilyLayout(
       }
     }
 
-    elkChildren.push({
+    elkNodeById.set(group.id, {
       id: group.id,
       width: group.width,
       height: group.height,
@@ -291,6 +322,7 @@ export async function computeFamilyLayout(
 
   // Standalone ELK nodes for unmerged 2-partner cross-rank unions
   const standaloneUnionNodes = new Set<string>();
+  const partnerElkEdges: ElkExtendedEdge[] = [];
   for (const uid of unionIds) {
     if (mergedUnionIds.has(uid)) continue;
     const u = unions[uid];
@@ -298,7 +330,7 @@ export async function computeFamilyLayout(
     const visP = u.partnerIds.filter((p) => visibleMemberIds.has(p));
     if (visP.length === 2) {
       standaloneUnionNodes.add(uid);
-      elkChildren.push({
+      elkNodeById.set(`union:${uid}`, {
         id: `union:${uid}`,
         width: LAYOUT_CONSTANTS.UNION_SIZE,
         height: LAYOUT_CONSTANTS.UNION_SIZE,
@@ -324,7 +356,7 @@ export async function computeFamilyLayout(
       });
 
       for (const p of visP) {
-        elkEdges.push({
+        partnerElkEdges.push({
           id: `partner-edge:${p}:${uid}`,
           sources: [`member-out:${p}:${uid}`],
           targets: [`u-in:${uid}`],
@@ -333,25 +365,159 @@ export async function computeFamilyLayout(
     }
   }
 
-  // Add ParentChild edges to ELK
+  // Filter valid parent-child edges and resolve source/target ELK node IDs
+  const validPcEdges: Array<{
+    edge: ParentChildEdge;
+    sourceElkId: string;
+    targetElkId: string;
+    sourcePortX: number;
+  }> = [];
+
   for (const edge of edgeList) {
     const u = unions[edge.unionId];
     if (!u) continue;
     const targetGroup = memberToSupernode.get(edge.childId);
     if (!targetGroup) continue;
 
-    // Avoid trivial self-edges within same supernode (should never happen because of cycle check)
-    const sourceGroup = unionToSupernode.get(edge.unionId);
-    if (sourceGroup && sourceGroup.id === targetGroup.id) continue;
-
     const visP = u.partnerIds.filter((p) => visibleMemberIds.has(p));
     if (visP.length === 0) continue;
 
-    elkEdges.push({
-      id: `pc:${edge.id}`,
-      sources: [`out:${edge.unionId}`],
-      targets: [`in:${edge.childId}`],
+    let sourceElkId: string | undefined;
+    if (standaloneUnionNodes.has(edge.unionId)) {
+      sourceElkId = `union:${edge.unionId}`;
+    } else {
+      const mergedGroup = unionToSupernode.get(edge.unionId);
+      if (mergedGroup) {
+        sourceElkId = mergedGroup.id;
+      } else {
+        sourceElkId = memberToSupernode.get(visP[0])?.id;
+      }
+    }
+    if (!sourceElkId || sourceElkId === targetGroup.id) continue;
+
+    validPcEdges.push({
+      edge,
+      sourceElkId,
+      targetElkId: targetGroup.id,
+      sourcePortX: portXByUnionId.get(edge.unionId) ?? 0,
     });
+  }
+
+  let elkChildren: ElkNode[];
+  let elkEdges: ElkExtendedEdge[];
+
+  if (childOrderMode === 'oldest-first') {
+    // Build outgoing adjacency sorted by (source union port X, child oldest->youngest)
+    const outgoingByElkId = new Map<string, typeof validPcEdges>();
+    const incomingCount = new Map<string, number>();
+    for (const id of elkNodeById.keys()) {
+      incomingCount.set(id, 0);
+    }
+
+    for (const item of validPcEdges) {
+      const list = outgoingByElkId.get(item.sourceElkId) ?? [];
+      list.push(item);
+      outgoingByElkId.set(item.sourceElkId, list);
+      incomingCount.set(item.targetElkId, (incomingCount.get(item.targetElkId) ?? 0) + 1);
+    }
+
+    // Also link partner supernode -> standalone cross-rank union for DFS ordering
+    const standaloneUnionsBySource = new Map<string, string[]>();
+    for (const uid of standaloneUnionNodes) {
+      const u = unions[uid];
+      if (!u) continue;
+      const firstParent = u.partnerIds.find((p) => memberToSupernode.has(p));
+      const parentGroupId = firstParent ? memberToSupernode.get(firstParent)?.id : undefined;
+      if (parentGroupId) {
+        const list = standaloneUnionsBySource.get(parentGroupId) ?? [];
+        list.push(`union:${uid}`);
+        standaloneUnionsBySource.set(parentGroupId, list);
+        incomingCount.set(`union:${uid}`, (incomingCount.get(`union:${uid}`) ?? 0) + 1);
+      }
+    }
+
+    for (const list of outgoingByElkId.values()) {
+      list.sort((a, b) => {
+        if (a.sourcePortX !== b.sourcePortX) {
+          return a.sourcePortX - b.sourcePortX;
+        }
+        return compareMembersOldestFirst(members[a.edge.childId], members[b.edge.childId]);
+      });
+    }
+
+    const compareElkNodeRoots = (idA: string, idB: string): number => {
+      const gA = supernodes.get(idA);
+      const gB = supernodes.get(idB);
+      const minA = gA ? getGroupEarliestBirthYear(gA, members) : Number.POSITIVE_INFINITY;
+      const minB = gB ? getGroupEarliestBirthYear(gB, members) : Number.POSITIVE_INFINITY;
+      if (minA !== minB) return minA - minB;
+      return idA.localeCompare(idB);
+    };
+
+    const roots = Array.from(elkNodeById.keys())
+      .filter((id) => (incomingCount.get(id) ?? 0) === 0)
+      .sort(compareElkNodeRoots);
+
+    const visited = new Set<string>();
+    const orderedIds: string[] = [];
+    const orderedPcEdges: ElkExtendedEdge[] = [];
+    const emittedEdgeIds = new Set<string>();
+
+    const dfs = (nodeId: string) => {
+      if (visited.has(nodeId)) return;
+      visited.add(nodeId);
+      orderedIds.push(nodeId);
+
+      // Traverse children in strict oldest-to-youngest order (keeping siblings grouped under parents)
+      for (const item of outgoingByElkId.get(nodeId) ?? []) {
+        if (!emittedEdgeIds.has(item.edge.id)) {
+          emittedEdgeIds.add(item.edge.id);
+          orderedPcEdges.push({
+            id: `pc:${item.edge.id}`,
+            sources: [`out:${item.edge.unionId}`],
+            targets: [`in:${item.edge.childId}`],
+          });
+        }
+        dfs(item.targetElkId);
+      }
+
+      for (const suId of standaloneUnionsBySource.get(nodeId) ?? []) {
+        dfs(suId);
+      }
+    };
+
+    for (const rootId of roots) {
+      dfs(rootId);
+    }
+    // Fallback for any remaining nodes
+    for (const id of Array.from(elkNodeById.keys()).sort(compareElkNodeRoots)) {
+      dfs(id);
+    }
+    for (const item of validPcEdges) {
+      if (!emittedEdgeIds.has(item.edge.id)) {
+        emittedEdgeIds.add(item.edge.id);
+        orderedPcEdges.push({
+          id: `pc:${item.edge.id}`,
+          sources: [`out:${item.edge.unionId}`],
+          targets: [`in:${item.edge.childId}`],
+        });
+      }
+    }
+
+    elkChildren = orderedIds
+      .map((id) => elkNodeById.get(id))
+      .filter((n): n is ElkNode => Boolean(n));
+    elkEdges = [...partnerElkEdges, ...orderedPcEdges];
+  } else {
+    elkChildren = Array.from(elkNodeById.values());
+    elkEdges = [
+      ...partnerElkEdges,
+      ...validPcEdges.map((item) => ({
+        id: `pc:${item.edge.id}`,
+        sources: [`out:${item.edge.unionId}`],
+        targets: [`in:${item.edge.childId}`],
+      })),
+    ];
   }
 
   const elkGraph: ElkNode = {
@@ -368,7 +534,16 @@ export async function computeFamilyLayout(
       'elk.spacing.componentComponent': '120',
       'elk.layered.crossingMinimization.strategy': 'LAYER_SWEEP',
       'elk.layered.nodePlacement.strategy': 'BRANDES_KOEPF',
-      'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
+      ...(childOrderMode === 'oldest-first'
+        ? {
+            'elk.layered.crossingMinimization.forceNodeModelOrder': 'true',
+            'elk.layered.considerModelOrder.strategy': 'PREFER_NODES',
+            'elk.layered.considerModelOrder.components': 'FORCE_MODEL_ORDER',
+          }
+        : {
+            'elk.layered.crossingMinimization.forceNodeModelOrder': 'false',
+            'elk.layered.considerModelOrder.strategy': 'NONE',
+          }),
     },
     children: elkChildren,
     edges: elkEdges,
@@ -545,18 +720,51 @@ export async function computeFamilyLayout(
   };
 }
 
+function compareMembersOldestFirst(a?: Member, b?: Member): number {
+  const yearA = typeof a?.birthYear === 'number' ? a.birthYear : Number.POSITIVE_INFINITY;
+  const yearB = typeof b?.birthYear === 'number' ? b.birthYear : Number.POSITIVE_INFINITY;
+  if (yearA !== yearB) return yearA - yearB;
+
+  const createdDiff = (a?.createdAt ?? '').localeCompare(b?.createdAt ?? '');
+  if (createdDiff !== 0) return createdDiff;
+
+  const nameDiff = (a?.name ?? '').localeCompare(b?.name ?? '');
+  if (nameDiff !== 0) return nameDiff;
+
+  return (a?.id ?? '').localeCompare(b?.id ?? '');
+}
+
+function getGroupEarliestBirthYear(
+  group: SupernodeGroup,
+  members: Record<string, Member>
+): number {
+  let min = Number.POSITIVE_INFINITY;
+  for (const id of group.memberIds) {
+    const y = members[id]?.birthYear;
+    if (typeof y === 'number' && y < min) {
+      min = y;
+    }
+  }
+  return min;
+}
+
 /**
  * Orders members in a horizontal partner cluster so married partners sit directly adjacent.
  * For example, if A is married to B and C, returns [B, A, C].
+ * When `earliestChildYearByUnion` is supplied (oldest-first mode), prefers placing the
+ * partner/union with older children on the left so half-siblings flow chronologically.
  */
 function orderPartnerChain(
   groupMembers: string[],
   groupUnions: Union[],
-  members: Record<string, Member>
+  members: Record<string, Member>,
+  earliestChildYearByUnion?: Map<string, number>
 ): string[] {
   if (groupMembers.length <= 1) return [...groupMembers];
 
   const adj = new Map<string, string[]>();
+  const earliestChildByPartner = new Map<string, number>();
+
   for (const id of groupMembers) {
     adj.set(id, []);
   }
@@ -566,17 +774,42 @@ function orderPartnerChain(
       if (!adj.get(a)!.includes(b)) adj.get(a)!.push(b);
       if (!adj.get(b)!.includes(a)) adj.get(b)!.push(a);
     }
+    const unionChildYear = earliestChildYearByUnion?.get(u.id);
+    if (unionChildYear !== undefined) {
+      for (const pid of u.partnerIds) {
+        const prev = earliestChildByPartner.get(pid);
+        if (prev === undefined || unionChildYear < prev) {
+          earliestChildByPartner.set(pid, unionChildYear);
+        }
+      }
+    }
   }
 
   // Prefer starting from a degree-1 endpoint so a person with 2 spouses lands in the center
   const sortedStarts = [...groupMembers].sort((a, b) => {
     const degDiff = (adj.get(a)?.length ?? 0) - (adj.get(b)?.length ?? 0);
     if (degDiff !== 0) return degDiff;
+    if (earliestChildYearByUnion) {
+      const cyA = earliestChildByPartner.get(a) ?? Number.POSITIVE_INFINITY;
+      const cyB = earliestChildByPartner.get(b) ?? Number.POSITIVE_INFINITY;
+      if (cyA !== cyB) return cyA - cyB;
+    }
     const birthA = members[a]?.birthYear ?? 9999;
     const birthB = members[b]?.birthYear ?? 9999;
     if (birthA !== birthB) return birthA - birthB;
     return (members[a]?.createdAt ?? '').localeCompare(members[b]?.createdAt ?? '');
   });
+
+  if (earliestChildYearByUnion) {
+    for (const neighbors of adj.values()) {
+      neighbors.sort((a, b) => {
+        const cyA = earliestChildByPartner.get(a) ?? Number.POSITIVE_INFINITY;
+        const cyB = earliestChildByPartner.get(b) ?? Number.POSITIVE_INFINITY;
+        if (cyA !== cyB) return cyA - cyB;
+        return compareMembersOldestFirst(members[a], members[b]);
+      });
+    }
+  }
 
   const visited = new Set<string>();
   const result: string[] = [];

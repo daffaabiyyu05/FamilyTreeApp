@@ -26,6 +26,7 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
   const edges = useFamilyStore((s) => s.edges);
   const lineageFilter = useFamilyStore((s) => s.lineageFilter);
   const collapsedMemberIds = useFamilyStore((s) => s.collapsedMemberIds);
+  const childOrderMode = useFamilyStore((s) => s.childOrderMode);
   const markExportCompleted = useFamilyStore((s) => s.markExportCompleted);
   const showToast = useFamilyStore((s) => s.showToast);
 
@@ -92,6 +93,7 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
         mode: pdfMode,
         paperSize: pdfPaper,
         orientation: pdfOrientation,
+        childOrderMode,
       });
       await markExportCompleted();
       showToast(`Exported vector PDF: ${filename}`, 'success');

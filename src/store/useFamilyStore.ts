@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { temporal } from 'zundo';
 import type {
+  ChildOrderMode,
   FamilyTreeState,
   GraphSnapshot,
   LineageFilter,
@@ -84,6 +85,7 @@ export interface FamilyStoreState extends GraphSnapshot {
   highlightedMemberId: string | null;
   collapsedMemberIds: string[];
   lineageFilter: LineageFilter;
+  childOrderMode: ChildOrderMode;
   pendingUnionChoice: PendingUnionChoice | null;
   pendingDeletion: PendingDeletion | null;
   toast: ToastMessage | null;
@@ -131,6 +133,7 @@ export interface FamilyStoreState extends GraphSnapshot {
   ) => void;
   updateMemberPosition: (memberId: string, position: MemberPosition | null) => void;
   resetAutoLayout: () => void;
+  setChildOrderMode: (mode: ChildOrderMode) => void;
   updateUnionStatus: (unionId: string, status: UnionStatus) => void;
   updateEdgeType: (edgeId: string, type: ParentChildType) => void;
 
@@ -214,6 +217,7 @@ export const useFamilyStore = create<FamilyStoreState>()(
         focalMemberId: null,
         depth: null,
       },
+      childOrderMode: 'auto',
       pendingUnionChoice: null,
       pendingDeletion: null,
       toast: null,
@@ -221,13 +225,16 @@ export const useFamilyStore = create<FamilyStoreState>()(
 
       hydrate: async () => {
         const persisted = await requestPersistentStorage();
-        const [storedTree, editsSinceExport, lastExportAt, dismissedAt] =
+        const [storedTree, editsSinceExport, lastExportAt, dismissedAt, savedOrderMode] =
           await Promise.all([
             loadPrimaryTree(),
             getMetaValue<number>('editsSinceExport', 0),
             getMetaValue<string | null>('lastExportAt', null),
             getMetaValue<string | null>('backupReminderDismissedAt', null),
+            getMetaValue<string | null>('childOrderMode', 'auto'),
           ]);
+        const childOrderMode: ChildOrderMode =
+          savedOrderMode === 'oldest-first' ? 'oldest-first' : 'auto';
 
         if (storedTree) {
           const memberCount = Object.keys(storedTree.members).length;
@@ -243,6 +250,7 @@ export const useFamilyStore = create<FamilyStoreState>()(
             editsSinceExport,
             lastExportAt,
             backupReminderDismissedAt: dismissedAt,
+            childOrderMode,
             backupReminderVisible: shouldShowBackupReminder(
               memberCount,
               editsSinceExport,
@@ -260,6 +268,7 @@ export const useFamilyStore = create<FamilyStoreState>()(
             editsSinceExport,
             lastExportAt,
             backupReminderDismissedAt: dismissedAt,
+            childOrderMode,
             backupReminderVisible: false,
           });
           useFamilyStore.temporal.getState().clear();
@@ -709,7 +718,12 @@ export const useFamilyStore = create<FamilyStoreState>()(
         const state = get();
         const hasAnyOverride = Object.values(state.members).some((m) => m.position != null);
         if (!hasAnyOverride) {
-          state.showToast('Tree is already using automatic layout.', 'info');
+          state.showToast(
+            state.childOrderMode === 'oldest-first'
+              ? 'Tree is already arranged oldest to youngest.'
+              : 'Tree is already using automatic layout.',
+            'info'
+          );
           return;
         }
         const now = new Date().toISOString();
@@ -718,7 +732,38 @@ export const useFamilyStore = create<FamilyStoreState>()(
           nextMembers[id] = m.position ? { ...m, position: null, updatedAt: now } : m;
         }
         set({ members: nextMembers });
-        get().showToast('Reset to automatic layout.', 'success');
+        get().showToast(
+          state.childOrderMode === 'oldest-first'
+            ? 'Reset layout (oldest to youngest).'
+            : 'Reset to automatic layout.',
+          'success'
+        );
+      },
+
+      setChildOrderMode: (mode) => {
+        const state = get();
+        const hasAnyOverride = Object.values(state.members).some((m) => m.position != null);
+        if (state.childOrderMode === mode && !hasAnyOverride) {
+          return;
+        }
+
+        const now = new Date().toISOString();
+        const nextMembers: Record<string, Member> = {};
+        for (const [id, m] of Object.entries(state.members)) {
+          nextMembers[id] = m.position ? { ...m, position: null, updatedAt: now } : m;
+        }
+
+        set({
+          childOrderMode: mode,
+          ...(hasAnyOverride ? { members: nextMembers } : {}),
+        });
+        void setMetaValue('childOrderMode', mode);
+        get().showToast(
+          mode === 'oldest-first'
+            ? 'Children arranged from oldest to youngest.'
+            : 'Switched to automatic graph layout.',
+          'info'
+        );
       },
 
       updateUnionStatus: (unionId, status) => {
@@ -946,6 +991,7 @@ export const useFamilyStore = create<FamilyStoreState>()(
           editingMemberId: null,
           collapsedMemberIds: [],
           lineageFilter: { mode: 'all', focalMemberId: null, depth: null },
+          childOrderMode: 'auto',
           pendingUnionChoice: null,
           pendingDeletion: null,
           saveStatus: 'saved',
@@ -990,6 +1036,7 @@ export const useFamilyStore = create<FamilyStoreState>()(
           highlightedMemberId: null,
           collapsedMemberIds: [],
           lineageFilter: { mode: 'all', focalMemberId: null, depth: null },
+          childOrderMode: 'auto',
           pendingUnionChoice: null,
           pendingDeletion: null,
           saveStatus: 'saved',

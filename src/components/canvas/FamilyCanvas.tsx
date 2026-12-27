@@ -15,6 +15,7 @@ import {
   type OnNodeDrag,
 } from '@xyflow/react';
 import {
+  ArrowDownNarrowWide,
   Focus,
   LayoutGrid,
   Map as MapIcon,
@@ -76,6 +77,7 @@ export function FamilyCanvas({
   const focusRequest = useFamilyStore((s) => s.focusRequest);
   const collapsedMemberIds = useFamilyStore((s) => s.collapsedMemberIds);
   const lineageFilter = useFamilyStore((s) => s.lineageFilter);
+  const childOrderMode = useFamilyStore((s) => s.childOrderMode);
 
   const selectMember = useFamilyStore((s) => s.selectMember);
   const selectUnion = useFamilyStore((s) => s.selectUnion);
@@ -83,6 +85,7 @@ export function FamilyCanvas({
   const loadSampleTree = useFamilyStore((s) => s.loadSampleTree);
   const updateMemberPosition = useFamilyStore((s) => s.updateMemberPosition);
   const resetAutoLayout = useFamilyStore((s) => s.resetAutoLayout);
+  const setChildOrderMode = useFamilyStore((s) => s.setChildOrderMode);
   const clearHighlight = useFamilyStore((s) => s.clearHighlight);
   const toggleCollapseMember = useFamilyStore((s) => s.toggleCollapseMember);
   const setLineageFilter = useFamilyStore((s) => s.setLineageFilter);
@@ -139,7 +142,8 @@ export function FamilyCanvas({
         edges,
         visible.memberIds,
         visible.unionIds,
-        visible.edgeIds
+        visible.edgeIds,
+        childOrderMode
       );
       if (cancelled) return;
 
@@ -311,6 +315,7 @@ export function FamilyCanvas({
     highlightedMemberId,
     collapsedSet,
     lineageFilter,
+    childOrderMode,
     warningsByMember,
     setNodes,
     setFlowEdges,
@@ -524,8 +529,45 @@ export function FamilyCanvas({
           />
         )}
 
-        {/* Canvas Controls Panel (Fit to Screen, Reset Auto-Layout, Minimap Toggle) */}
-        <Panel position="top-right" className="flex items-center gap-1.5">
+        {/* Canvas Controls Panel (Child Order Mode, Fit, Reset Layout, Minimap Toggle) */}
+        <Panel position="top-right" className="flex flex-wrap items-center justify-end gap-1.5">
+          <div
+            role="group"
+            aria-label="Child arrangement order"
+            className="inline-flex items-center rounded-lg border border-slate-200 bg-white/95 p-0.5 shadow-xs"
+          >
+            <button
+              type="button"
+              onClick={() => setChildOrderMode('auto')}
+              aria-pressed={childOrderMode === 'auto'}
+              title="Arrange automatically via ELKjs graph calculation (minimizes edge crossings)"
+              className={[
+                'inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-emerald-600',
+                childOrderMode === 'auto'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:bg-slate-100',
+              ].join(' ')}
+            >
+              <Sparkles className="w-3 h-3" aria-hidden="true" />
+              Auto
+            </button>
+            <button
+              type="button"
+              onClick={() => setChildOrderMode('oldest-first')}
+              aria-pressed={childOrderMode === 'oldest-first'}
+              title="Force arrange children left-to-right from oldest to youngest by birth year"
+              className={[
+                'inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-emerald-600',
+                childOrderMode === 'oldest-first'
+                  ? 'bg-emerald-700 text-white'
+                  : 'text-slate-600 hover:bg-slate-100',
+              ].join(' ')}
+            >
+              <ArrowDownNarrowWide className="w-3.5 h-3.5" aria-hidden="true" />
+              Oldest → Youngest
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={handleFitView}
@@ -538,11 +580,11 @@ export function FamilyCanvas({
           <button
             type="button"
             onClick={handleResetLayout}
-            title="Clear manual node positions and re-run automatic layout"
+            title="Clear manual node positions and re-run layout"
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white/95 px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-emerald-600"
           >
             <LayoutGrid className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
-            Reset Auto-Layout
+            Reset Layout
           </button>
           <button
             type="button"

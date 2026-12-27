@@ -60,6 +60,7 @@ export interface GraphSnapshot {
 }
 
 export type LineageFilterMode = 'all' | 'ancestors' | 'descendants' | 'immediate';
+export type ChildOrderMode = 'auto' | 'oldest-first';
 
 export interface LineageFilter {
   mode: LineageFilterMode;

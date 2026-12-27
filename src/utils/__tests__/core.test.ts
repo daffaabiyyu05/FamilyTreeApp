@@ -290,6 +290,72 @@ describe('ELKjs DAG Layout Engine (Section 4.3 & Section 7)', () => {
     expect(Number.isFinite(layout.memberPositions['m-island'].x)).toBe(true);
     expect(Number.isFinite(layout.memberPositions['m-island'].y)).toBe(true);
   });
+
+  it('forces children strictly oldest-to-youngest left-to-right in oldest-first mode while grouping cousins under parents', async () => {
+    const members: Record<string, Member> = {
+      p1: mkMember('p1', 'Parent One', 1960),
+      p2: mkMember('p2', 'Parent Two', 1962),
+      // Intentionally inserted out of chronological order
+      cYoungest: mkMember('cYoungest', 'Youngest Child', 2006),
+      cUnknown: mkMember('cUnknown', 'Unknown Age Child', null),
+      cOldest: mkMember('cOldest', 'Oldest Child', 1991),
+      cMiddle: mkMember('cMiddle', 'Middle Child', 1998),
+      // Grandchildren: oldest child has a younger kid (2022) and middle child has an older kid (2018)
+      gcOfOldest: mkMember('gcOfOldest', 'Kid of Oldest', 2022),
+      gcOfMiddle: mkMember('gcOfMiddle', 'Kid of Middle', 2018),
+    };
+    const unions: Record<string, Union> = {
+      uParents: { id: 'uParents', partnerIds: ['p1', 'p2'], status: 'married' },
+      uOldest: { id: 'uOldest', partnerIds: ['cOldest'], status: 'unknown' },
+      uMiddle: { id: 'uMiddle', partnerIds: ['cMiddle'], status: 'unknown' },
+    };
+    const edges: Record<string, ParentChildEdge> = {
+      e1: { id: 'e1', unionId: 'uParents', childId: 'cYoungest', type: 'descendant' },
+      e2: { id: 'e2', unionId: 'uParents', childId: 'cUnknown', type: 'descendant' },
+      e3: { id: 'e3', unionId: 'uParents', childId: 'cOldest', type: 'descendant' },
+      e4: { id: 'e4', unionId: 'uParents', childId: 'cMiddle', type: 'descendant' },
+      e5: { id: 'e5', unionId: 'uOldest', childId: 'gcOfOldest', type: 'descendant' },
+      e6: { id: 'e6', unionId: 'uMiddle', childId: 'gcOfMiddle', type: 'descendant' },
+    };
+
+    const layout = await computeFamilyLayout(
+      members,
+      unions,
+      edges,
+      new Set(Object.keys(members)),
+      new Set(Object.keys(unions)),
+      new Set(Object.keys(edges)),
+      'oldest-first'
+    );
+
+    // Siblings strictly ordered oldest -> youngest -> unknown
+    expect(layout.memberPositions['cOldest'].x).toBeLessThan(layout.memberPositions['cMiddle'].x);
+    expect(layout.memberPositions['cMiddle'].x).toBeLessThan(layout.memberPositions['cYoungest'].x);
+    expect(layout.memberPositions['cYoungest'].x).toBeLessThan(layout.memberPositions['cUnknown'].x);
+
+    // Cousins remain grouped under their own parents without cross-branch scrambling
+    expect(layout.memberPositions['gcOfOldest'].x).toBeLessThan(layout.memberPositions['gcOfMiddle'].x);
+  });
+
+  it('toggles childOrderMode and clears manual position overrides when switching modes', () => {
+    const metaSpy = vi.spyOn(dbModule, 'setMetaValue').mockResolvedValue(undefined);
+
+    const store = useFamilyStore.getState();
+    store.loadSampleTree();
+    store.updateMemberPosition('m-mei', { x: 10, y: 10 });
+    expect(useFamilyStore.getState().members['m-mei'].position).toEqual({ x: 10, y: 10 });
+
+    useFamilyStore.getState().setChildOrderMode('oldest-first');
+    expect(useFamilyStore.getState().childOrderMode).toBe('oldest-first');
+    expect(useFamilyStore.getState().members['m-mei'].position).toBeNull();
+    expect(metaSpy).toHaveBeenCalledWith('childOrderMode', 'oldest-first');
+
+    useFamilyStore.getState().setChildOrderMode('auto');
+    expect(useFamilyStore.getState().childOrderMode).toBe('auto');
+    expect(metaSpy).toHaveBeenCalledWith('childOrderMode', 'auto');
+
+    metaSpy.mockRestore();
+  });
 });
 
 describe('Reset to Start Page & Local Data Clearing', () => {

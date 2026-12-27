@@ -1,6 +1,12 @@
 import { jsPDF } from 'jspdf';
 import { svg2pdf } from 'svg2pdf.js';
-import type { FamilyTreeState, Member, PhotoBlob, UnionStatus } from '../types/family';
+import type {
+  ChildOrderMode,
+  FamilyTreeState,
+  Member,
+  PhotoBlob,
+  UnionStatus,
+} from '../types/family';
 import { getAllPhotoBlobs } from '../db/database';
 import { computeFamilyLayout, type ComputedLayout } from './layoutEngine';
 import {
@@ -21,6 +27,7 @@ export interface PdfExportOptions {
   mode: PdfMode;
   paperSize: PdfPaperSize;
   orientation: PdfOrientation;
+  childOrderMode?: ChildOrderMode;
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -685,7 +692,8 @@ export async function exportTreeAsPdf(
       state.edges,
       memberIds,
       unionIds,
-      edgeIds
+      edgeIds,
+      options.childOrderMode ?? 'auto'
     ),
     getAllPhotoBlobs(),
   ]);
