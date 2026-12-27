@@ -19,6 +19,7 @@ import {
   checkUnionDeletionSplit,
   getParentEdgesForMember,
   getUnionsForMember,
+  hasAncestryCycle,
   wouldCreateCycle,
   type SplitCheckResult,
 } from '../utils/graphAlgorithms';
@@ -115,6 +116,8 @@ export interface FamilyStoreState extends GraphSnapshot {
     chosenUnionId?: string
   ) => string | null;
   addChildToUnion: (unionId: string, type: ParentChildType) => string | null;
+  addPartnerToUnion: (unionId: string, name?: string) => string | null;
+  linkExistingPartnerToUnion: (unionId: string, partnerId: string) => boolean;
   resolveUnionChoice: (unionId: string) => void;
   cancelUnionChoice: () => void;
   linkExistingPartner: (
@@ -569,6 +572,119 @@ export const useFamilyStore = create<FamilyStoreState>()(
         const union = state.unions[unionId];
         if (!union || union.partnerIds.length === 0) return null;
         return get().addChild(union.partnerIds[0], type, unionId);
+      },
+
+      addPartnerToUnion: (unionId, name) => {
+        const state = get();
+        const union = state.unions[unionId];
+        if (!union) return null;
+        if (union.partnerIds.length >= 2) {
+          state.showToast('This union already has two partners.', 'warning');
+          return null;
+        }
+
+        const trimmed = (name ?? '').trim().slice(0, SECURITY_LIMITS.MAX_NAME_LENGTH);
+        const hasCustomName = trimmed.length > 0;
+        const now = new Date().toISOString();
+        const partnerId = createId('m');
+
+        const newMember: Member = {
+          id: partnerId,
+          name: hasCustomName ? trimmed : 'New Partner',
+          photoId: null,
+          birthYear: null,
+          deathYear: null,
+          notes: '',
+          position: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        const updatedUnion: Union = {
+          ...union,
+          partnerIds: [...union.partnerIds, partnerId],
+          status: union.status === 'unknown' ? 'married' : union.status,
+        };
+
+        const soleParentName = union.partnerIds[0]
+          ? state.members[union.partnerIds[0]]?.name
+          : undefined;
+
+        set((s) => ({
+          members: { ...s.members, [partnerId]: newMember },
+          unions: { ...s.unions, [unionId]: updatedUnion },
+          selectedMemberId: hasCustomName ? null : partnerId,
+          selectedUnionId: hasCustomName ? unionId : null,
+          editingMemberId: hasCustomName ? null : partnerId,
+          liveAnnouncement: soleParentName
+            ? `Added ${newMember.name} as partner to ${soleParentName}'s union.`
+            : `Added ${newMember.name} to union.`,
+        }));
+
+        if (hasCustomName) {
+          get().showToast(`Added ${newMember.name} to this union.`, 'success');
+        }
+        get().recordGraphEdit();
+        return partnerId;
+      },
+
+      linkExistingPartnerToUnion: (unionId, partnerId) => {
+        const state = get();
+        const union = state.unions[unionId];
+        const partner = state.members[partnerId];
+        if (!union || !partner) return false;
+
+        if (union.partnerIds.length >= 2) {
+          state.showToast('This union already has two partners.', 'warning');
+          return false;
+        }
+        if (union.partnerIds.includes(partnerId)) {
+          state.showToast(`${partner.name} is already in this union.`, 'warning');
+          return false;
+        }
+
+        const soleParentId = union.partnerIds[0];
+        if (soleParentId) {
+          const duplicatePair = Object.values(state.unions).find(
+            (u) =>
+              u.id !== unionId &&
+              u.partnerIds.length === 2 &&
+              u.partnerIds.includes(soleParentId) &&
+              u.partnerIds.includes(partnerId)
+          );
+          if (duplicatePair) {
+            state.showToast('These two members already share another union.', 'warning');
+            return false;
+          }
+        }
+
+        const updatedUnion: Union = {
+          ...union,
+          partnerIds: [...union.partnerIds, partnerId],
+          status: union.status === 'unknown' ? 'married' : union.status,
+        };
+        const candidateUnions: Record<string, Union> = {
+          ...state.unions,
+          [unionId]: updatedUnion,
+        };
+
+        // Mandatory DAG cycle detection: adding a partner makes them a parent of this union's children
+        if (hasAncestryCycle(state.members, candidateUnions, state.edges)) {
+          state.showToast(
+            `Blocked: adding ${partner.name} to this union would create an ancestry cycle.`,
+            'error'
+          );
+          return false;
+        }
+
+        set({
+          unions: candidateUnions,
+          selectedUnionId: unionId,
+          selectedMemberId: null,
+        });
+        get().showToast(`Added ${partner.name} as partner to this union.`, 'success');
+        get().recordGraphEdit();
+        return true;
       },
 
       resolveUnionChoice: (unionId) => {

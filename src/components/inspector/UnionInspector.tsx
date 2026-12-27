@@ -1,4 +1,5 @@
-import { Trash2, UserPlus, Users, X } from 'lucide-react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Heart, Link2, Trash2, UserPlus, Users, X } from 'lucide-react';
 import {
   UNION_STATUS_DESCRIPTIONS,
   UNION_STATUS_LABELS,
@@ -18,6 +19,7 @@ const ALL_STATUSES: UnionStatus[] = [
 /**
  * Right-hand panel shown when a Union node/glyph is selected.
  * Avoids canvas viewport clipping and legend z-index conflicts.
+ * For single-parent unions, lets the user add a new spouse/partner or link an existing member.
  */
 export function UnionInspector() {
   const selectedUnionId = useFamilyStore((s) => s.selectedUnionId);
@@ -29,9 +31,39 @@ export function UnionInspector() {
   const selectMember = useFamilyStore((s) => s.selectMember);
   const updateUnionStatus = useFamilyStore((s) => s.updateUnionStatus);
   const addChildToUnion = useFamilyStore((s) => s.addChildToUnion);
+  const addPartnerToUnion = useFamilyStore((s) => s.addPartnerToUnion);
+  const linkExistingPartnerToUnion = useFamilyStore(
+    (s) => s.linkExistingPartnerToUnion
+  );
   const requestDeleteUnion = useFamilyStore((s) => s.requestDeleteUnion);
 
+  const [newSpouseName, setNewSpouseName] = useState('');
+  const [existingPartnerId, setExistingPartnerId] = useState('');
+
   const union = selectedUnionId ? unions[selectedUnionId] : null;
+
+  useEffect(() => {
+    setNewSpouseName('');
+    setExistingPartnerId('');
+  }, [selectedUnionId]);
+
+  const childIdSet = useMemo(() => {
+    if (!union) return new Set<string>();
+    return new Set(
+      Object.values(edges)
+        .filter((e) => e.unionId === union.id)
+        .map((e) => e.childId)
+    );
+  }, [union, edges]);
+
+  const eligibleExistingPartners = useMemo(() => {
+    if (!union || union.partnerIds.length !== 1) return [];
+    const currentPartnerSet = new Set(union.partnerIds);
+    return Object.values(members)
+      .filter((m) => !currentPartnerSet.has(m.id) && !childIdSet.has(m.id))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [union, members, childIdSet]);
+
   if (!union) return null;
 
   const partners = union.partnerIds
@@ -44,6 +76,14 @@ export function UnionInspector() {
     .filter((item): item is { edge: typeof item.edge; child: NonNullable<typeof item.child> } =>
       Boolean(item.child)
     );
+
+  const isSingleParent = union.partnerIds.length === 1;
+
+  const handleAddNewSpouse = (e: FormEvent) => {
+    e.preventDefault();
+    addPartnerToUnion(union.id, newSpouseName);
+    setNewSpouseName('');
+  };
 
   return (
     <aside
@@ -66,7 +106,7 @@ export function UnionInspector() {
         {/* Partners Summary */}
         <div className="space-y-1.5">
           <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-            {partners.length === 2 ? 'Partners' : 'Parent'}
+            {partners.length === 2 ? 'Partners' : 'Single Parent'}
           </p>
           <div className="flex flex-wrap gap-1.5">
             {partners.map((p) => (
@@ -81,6 +121,90 @@ export function UnionInspector() {
             ))}
           </div>
         </div>
+
+        {/* Add Spouse / Partner to Single-Parent Union */}
+        {isSingleParent && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-3">
+            <div className="flex items-center gap-1.5 font-bold text-emerald-950">
+              <Heart className="w-3.5 h-3.5 text-emerald-700 shrink-0" aria-hidden="true" />
+              <span>Add Spouse / Partner</span>
+            </div>
+
+            <form onSubmit={handleAddNewSpouse} className="space-y-1.5">
+              <label
+                htmlFor="union-add-spouse-name"
+                className="block text-[11px] font-medium text-slate-700"
+              >
+                Create new spouse in this union
+              </label>
+              <div className="flex gap-1.5">
+                <input
+                  id="union-add-spouse-name"
+                  type="text"
+                  maxLength={200}
+                  value={newSpouseName}
+                  onChange={(e) => setNewSpouseName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+                      e.preventDefault();
+                    }
+                  }}
+                  placeholder="Spouse name (optional)…"
+                  className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-200"
+                />
+                <button
+                  type="submit"
+                  className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+                >
+                  <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                  Add
+                </button>
+              </div>
+            </form>
+
+            {eligibleExistingPartners.length > 0 && (
+              <div className="space-y-1.5 pt-2 border-t border-emerald-200/80">
+                <label
+                  htmlFor="union-link-existing-spouse"
+                  className="flex items-center gap-1 text-[11px] font-medium text-slate-700"
+                >
+                  <Link2 className="w-3 h-3 text-emerald-700" aria-hidden="true" />
+                  Or link an existing member
+                </label>
+                <div className="flex gap-1.5">
+                  <select
+                    id="union-link-existing-spouse"
+                    value={existingPartnerId}
+                    onChange={(e) => setExistingPartnerId(e.target.value)}
+                    className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
+                  >
+                    <option value="">Choose person…</option>
+                    {eligibleExistingPartners.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!existingPartnerId}
+                    onClick={() => {
+                      if (
+                        existingPartnerId &&
+                        linkExistingPartnerToUnion(union.id, existingPartnerId)
+                      ) {
+                        setExistingPartnerId('');
+                      }
+                    }}
+                    className="shrink-0 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+                  >
+                    Link
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Status Selector */}
         <div className="space-y-1.5">

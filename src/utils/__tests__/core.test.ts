@@ -387,4 +387,38 @@ describe('Reset to Start Page & Local Data Clearing', () => {
 
     clearSpy.mockRestore();
   });
+
+  it('adds a new spouse or links an existing partner to a single-parent union with cycle protection', () => {
+    const metaSpy = vi.spyOn(dbModule, 'setMetaValue').mockResolvedValue(undefined);
+
+    const store = useFamilyStore.getState();
+    store.loadSampleTree();
+
+    // u-mei-single starts as a 1-parent union (Mei -> Noah) with status 'unknown'
+    expect(useFamilyStore.getState().unions['u-mei-single'].partnerIds).toEqual(['m-mei']);
+
+    // Linking Mei's own child Noah into u-mei-single must be blocked by cycle detection
+    const cyclicResult = useFamilyStore
+      .getState()
+      .linkExistingPartnerToUnion('u-mei-single', 'm-noah');
+    expect(cyclicResult).toBe(false);
+    expect(useFamilyStore.getState().unions['u-mei-single'].partnerIds).toEqual(['m-mei']);
+
+    // Adding a new spouse by name converts u-mei-single into a 2-partner union and preserves Noah's child edge
+    const newPartnerId = useFamilyStore
+      .getState()
+      .addPartnerToUnion('u-mei-single', 'Sam Park');
+    expect(newPartnerId).toBeTruthy();
+
+    const updated = useFamilyStore.getState();
+    expect(updated.members[newPartnerId!].name).toBe('Sam Park');
+    expect(updated.unions['u-mei-single'].partnerIds).toEqual(['m-mei', newPartnerId]);
+    expect(updated.unions['u-mei-single'].status).toBe('married');
+    expect(updated.edges['e-noah'].unionId).toBe('u-mei-single');
+
+    // Adding a 3rd partner to a 2-partner union must be rejected
+    expect(useFamilyStore.getState().addPartnerToUnion('u-mei-single', 'Third')).toBeNull();
+
+    metaSpy.mockRestore();
+  });
 });
